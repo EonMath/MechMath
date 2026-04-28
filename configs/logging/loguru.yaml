@@ -1,0 +1,17 @@
+# Log configuration used by loguru. Keep legacy sections for reference.
+
+# Primary convenience keys used by the application (loguru sinks will be
+# configured according to these values). All keys optional; sensible
+# defaults are used when keys are missing.
+loguru:
+  console_level: INFO
+  console_format: "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level}</level> | <cyan>{name:15.15}:{line:4}</cyan> | <magenta>{extra[pf]}</magenta> | {message}"
+  enqueue: true
+  file:
+    file_log: true
+    file_level: DEBUG
+    file_format: "{time:YYYY-MM-DD HH:mm:ss} | {level} | {name}:{line} | [{extra[pf]}] | {message}"
+    path: "logs/"
+    rotation: "10 MB"
+    retention: "7 days"
+    compression: "zip"

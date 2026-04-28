@@ -1,0 +1,5 @@
+wandb:
+  use_wandb: false
+  use_charts: false
+  use_weave: false
+  cache_proofs: true

@@ -1,0 +1,40 @@
+defaults:
+  - logging: [loguru, wandb]
+  - lean: lean_server
+  - llm@proverllm: deepseek
+  - llm@reasonerllm: deepseek
+  - llm@prover: goedel
+  - paths@paths.data: data
+  - paths@paths.output: output
+  - _self_
+
+project:
+  name: "mechmath-default"
+  project: "MechMath"
+  description: "Automated theorem proving workflow system"
+
+experiment:
+  max_concurrency: 2
+  max_retry: 3
+  fast_prove:
+    use_prover: false
+    prover_n: 0
+    llm_n: 1
+    error_fix: -1
+  informal_prove:
+    allow_failed: true
+    assess_n: 2
+  formal_prove_fix:
+    use_prover_llm: true
+    search_n: 0
+    error_fix: 2
+  seed: null
+  cache_prover_results: true
+  cache_llm_results: true
+
+hydra:
+  run:
+    dir: ./${logging.loguru.file.path}/${project.name}
+  sweep:
+    dir: ./${logging.loguru.file.path}/${project.name}/multirun
+    subdir: ${hydra.job.num}

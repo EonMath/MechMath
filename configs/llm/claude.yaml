@@ -1,0 +1,15 @@
+# OpenAI-compatible endpoint for Anthropic models, for example OpenRouter.
+base_url: "https://openrouter.ai/api/v1"
+api_key: null
+model_name: "anthropic/claude-opus-4.5"
+async_mode: true
+timeout: 6000
+system_prompt: null
+max_retry: 3
+max_request: 10
+sample_args:
+  temperature: null
+  max_tokens: null
+  extra_body:
+    reasoning:
+      enabled: true

@@ -1,0 +1,4 @@
+root: "data/"
+problems: "minif2f_test.jsonl"
+size: -1
+default_header: true

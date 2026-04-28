@@ -1,0 +1,10 @@
+# Prover model configuration.
+base_url: "http://localhost:8000/v1"
+api_key: "EMPTY"
+model_name: "WuProver/rl_1217_s30_s70_s24"
+async_mode: true
+timeout: 6000
+system_prompt: null
+sample_args:
+  temperature: 1.0
+  max_tokens: 32000

@@ -1,0 +1,15 @@
+# OpenAI-compatible endpoint for OpenAI models.
+base_url: "https://api.openai.com/v1"
+api_key: null
+model_name: "gpt-5.2-codex"
+async_mode: true
+timeout: 6000
+system_prompt: null
+max_retry: 3
+max_request: 10
+sample_args:
+  temperature: null
+  max_tokens: null
+  extra_body:
+    reasoning:
+      enabled: true

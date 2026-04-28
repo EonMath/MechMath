@@ -1,0 +1,12 @@
+# General (LLM) model configuration
+base_url: "https://api.deepseek.com"
+api_key: null
+model_name: "deepseek-reasoner"
+async_mode: true
+timeout: 6000
+system_prompt: null
+max_retry: 3
+max_request: 10
+sample_args: 
+  temperature: 1.0
+  max_tokens: 64000
