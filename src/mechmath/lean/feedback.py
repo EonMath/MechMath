@@ -33,7 +33,13 @@ def format_feedback_messages(
 ) -> str:
     """Format Lean messages and sorries with source-code context."""
     code_lines = code.split("\n")
-    header_lines = len(header.split("\n"))
+    # `LeanCode.code` submitted to Lean is built as ``header + "\n\n" + body``,
+    # so the body's first line is at Lean line ``header.count("\n") + 3``
+    # (1-indexed). The offset to subtract from ``pos.line - 1`` to get a
+    # 0-indexed index into ``code_lines`` is therefore the number of newlines
+    # before the body, i.e. ``header.count("\n") + 2`` (the literal "\n\n"
+    # contributes two newlines on top of any inside the header).
+    header_lines = header.count("\n") + 2
     messages = feedback.get("messages", [])
     sorries = feedback.get("sorries", []) if not accept_sorry else []
     message_limit = 8 if error_thres else max(len(messages), len(sorries))
@@ -152,16 +158,19 @@ def _message_span(
     code_lines: list[str],
     header_lines: int,
 ) -> tuple[int, int, int, int]:
-    start_line = message["pos"]["line"] - 1 - header_lines
-    start_col = message["pos"]["column"]
-    if "endPos" not in message:
-        return start_line, start_col, start_line, len(code_lines[start_line])
-    return (
-        start_line,
-        start_col,
-        message["endPos"]["line"] - 1 - header_lines,
-        message["endPos"]["column"],
-    )
+    n = len(code_lines)
+    last = max(n - 1, 0)
+    raw_start = message["pos"]["line"] - 1 - header_lines
+    start_line = max(0, min(raw_start, last))
+    start_col = message["pos"].get("column", 0)
+    end_pos = message.get("endPos")
+    if not end_pos or n == 0:
+        line_text = code_lines[start_line] if n else ""
+        return start_line, start_col, start_line, len(line_text)
+    raw_end = end_pos["line"] - 1 - header_lines
+    end_line = max(0, min(raw_end, last))
+    end_col = end_pos.get("column", len(code_lines[end_line]))
+    return start_line, start_col, end_line, end_col
 
 
 def _format_code_excerpt(
@@ -172,9 +181,16 @@ def _format_code_excerpt(
     end_col: int,
     truncate_context: bool = True,
 ) -> str:
+    if not code_lines:
+        return ""
+    # Defensive clamp: callers that bypass _message_span may pass raw indices.
+    last = len(code_lines) - 1
+    start_line = max(0, min(start_line, last))
+    end_line = max(start_line, min(end_line, last))
+
     error_code = ""
     for offset in range(-4, 0):
-        if start_line + offset >= 0:
+        if 0 <= start_line + offset <= last:
             error_code += f"{code_lines[start_line + offset]}\n"
 
     if start_line == end_line:

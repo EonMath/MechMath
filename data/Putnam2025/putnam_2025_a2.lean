@@ -10,5 +10,6 @@ $$ax(\pi - x) \le \sin x \le bx(\pi - x)$$
 for all $x$ in the interval $[0, \pi]$.
 -/
 theorem putnam_2025_a2 :
-  IsGreatest {a : \u211d | \u2200 x \u2208 Icc 0 \u03c0, a * x * (\u03c0 - x) \u2264 sin x} (1 \/ \u03c0) \u2227
-    IsLeast {b : \u211d | \u2200 x \u2208 Icc 0 \u03c0, b * x * (\u03c0 - x) \u2265 sin x} (4 \/ \u03c0 ^ 2) := by 
+  IsGreatest {a : ℝ | ∀ x ∈ Icc 0 π, a * x * (π - x) ≤ sin x} (1 / π) ∧
+    IsLeast {b : ℝ | ∀ x ∈ Icc 0 π, b * x * (π - x) ≥ sin x} (4 / π ^ 2) := by
+  sorry

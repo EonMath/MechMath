@@ -121,11 +121,23 @@ def verify(
     """Verify Lean code and return a success flag plus raw server response."""
     try:
         res = lean4_client.one_pass_verify(code, infotree_type)
-        return (
-            res.get("error") is None
-            and not is_error(res["response"], accept_sorry=accept_sorry),
-            res,
+        ok = res.get("error") is None and not is_error(
+            res["response"], accept_sorry=accept_sorry
         )
+        try:
+            from mechmath.observability import RunRecorder
+
+            rec = RunRecorder.instance()
+            if rec is not None:
+                rec.record_lean(
+                    op="verify",
+                    code=code,
+                    response=res,
+                    meta={"accept_sorry": accept_sorry, "ok": ok},
+                )
+        except Exception as rec_e:
+            logger.debug(f"RunRecorder.record_lean skipped: {rec_e}")
+        return ok, res
 
     except Exception as e:
         logger.error(f"Error when verifying code: {e}")

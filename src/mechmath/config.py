@@ -13,6 +13,7 @@ class PathsConfig:
             "root": "data/",
             "problems": "minif2f_test.jsonl",
             "size": 2,
+            "offset": 0,
             "default_header": True,
         }
     )
@@ -87,6 +88,7 @@ class ProverLLMConfig:
 
     base_url: str | None = "https://api.deepseek.com"
     api_key: str | None = None
+    api_key_env: str | None = None
     model_name: str = "deepseek-reasoner"
     async_mode: bool = True
     timeout: int = 6000
@@ -111,6 +113,7 @@ class ReasonerLLMConfig:
 
     base_url: str | None = "https://api.deepseek.com"
     api_key: str | None = None
+    api_key_env: str | None = None
     model_name: str = "deepseek-reasoner"
     async_mode: bool = True
     timeout: int = 6000

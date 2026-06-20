@@ -192,45 +192,70 @@ class LeanWorker:
             logger.error("ProofFrame.proof is None")
             return LeanCode(code=""), {}, False
 
-        if not self.weave_log:
-            processed_code, error_info, is_fixed = sorrifier(
-                pf.proof.code,
-                self.client,
-                n_retries=n_retries,
-            )
-        else:
-            stime = time.time()
-
-            import weave
-
-            @weave.op(name=f"Sorrifier {pf._uid()}")
-            def _sorrifier_weave(messages, model_name="sorrifier") -> dict:
-                code = messages[0]
-                n_retries = messages[1]
+        try:
+            if not self.weave_log:
                 processed_code, error_info, is_fixed = sorrifier(
-                    code,
+                    pf.proof.code,
                     self.client,
                     n_retries=n_retries,
                 )
-                return {
-                    "response": {
-                        "code": processed_code,
-                        "messages": error_info,
-                        "time": time.time() - stime,
-                    },
-                    "state": is_fixed,
-                }
+            else:
+                stime = time.time()
 
-            messages = [pf.proof.code, n_retries]
-            response = _sorrifier_weave(messages, "sorrifier")
-            processed_code = response["response"]["code"]
-            error_info = response["response"]["messages"]
-            is_fixed = response["state"]
+                import weave
+
+                @weave.op(name=f"Sorrifier {pf._uid()}")
+                def _sorrifier_weave(messages, model_name="sorrifier") -> dict:
+                    code = messages[0]
+                    n_retries = messages[1]
+                    processed_code, error_info, is_fixed = sorrifier(
+                        code,
+                        self.client,
+                        n_retries=n_retries,
+                    )
+                    return {
+                        "response": {
+                            "code": processed_code,
+                            "messages": error_info,
+                            "time": time.time() - stime,
+                        },
+                        "state": is_fixed,
+                    }
+
+                messages = [pf.proof.code, n_retries]
+                response = _sorrifier_weave(messages, "sorrifier")
+                processed_code = response["response"]["code"]
+                error_info = response["response"]["messages"]
+                is_fixed = response["state"]
+        except Exception as e:
+            logger.exception(f"Sorrifier crashed: {e}", exc_info=e)
+            return (
+                LeanCode(code="", header=pf.proof.header),
+                {"error": f"sorrifier exception: {e}"},
+                False,
+            )
         if "response" not in error_info:
             if "error" in error_info:
                 logger.warning("Sorrifier returned errors: " + str(error_info["error"]))
                 is_fixed = False
         processed_lean_code = LeanCode(code=processed_code, header=pf.proof.header)
+        try:
+            from mechmath.observability import RunRecorder
+
+            rec = RunRecorder.instance()
+            if rec is not None:
+                rec.record_lean(
+                    op="sorrifier",
+                    code=pf.proof.code,
+                    response={
+                        "is_fixed": is_fixed,
+                        "processed_code": processed_code,
+                        "error_info": error_info.get("error"),
+                    },
+                    meta={"n_retries": n_retries},
+                )
+        except Exception as rec_e:
+            logger.debug(f"RunRecorder.record_lean skipped: {rec_e}")
         return processed_lean_code, error_info, is_fixed
 
     async def sorrifier(
@@ -269,6 +294,23 @@ class LeanWorker:
                 use_loogle=use_loogle,
             )
             llm_log(f"{weave_info}: {search_result}")
+            try:
+                from mechmath.observability import RunRecorder
+
+                rec = RunRecorder.instance()
+                if rec is not None:
+                    rec.record_lean(
+                        op="search",
+                        code=query,
+                        response={"snippet": (search_result or "")[:500]},
+                        meta={
+                            "num_results": num_results,
+                            "use_leandex": use_leandex,
+                            "use_loogle": use_loogle,
+                        },
+                    )
+            except Exception as rec_e:
+                logger.debug(f"RunRecorder.record_lean skipped: {rec_e}")
             return search_result
         else:
             import weave

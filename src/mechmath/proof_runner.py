@@ -34,15 +34,39 @@ class ProofRunnerMixin:
                         await asyncio.sleep(10.0)
                         continue
 
+                pf = None
                 try:
                     pf = await self._task_queue.get()
                     with logger.contextualize(pf=pf._uid()):
-                        await self._prove_internal(pf)
+                        try:
+                            await self._prove_internal(pf)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as e:
+                            logger.exception(
+                                f"_prove_internal crashed on {pf._uid()}: {e}",
+                                exc_info=e,
+                            )
+                            try:
+                                await pf.failed(
+                                    fail_info=f"_prove_internal crashed: {e}"
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Failed to mark frame as failed", exc_info=True
+                                )
+                            try:
+                                self._waiting_queue.put_nowait(pf)
+                            except Exception:
+                                logger.exception(
+                                    "Failed to enqueue failed frame", exc_info=True
+                                )
                 except asyncio.CancelledError:
                     logger.debug(f"Producer-{worker_id} cancelled during task.")
                     break
                 finally:
-                    self._task_queue.task_done()
+                    if pf is not None:
+                        self._task_queue.task_done()
 
             logger.debug(f"Producer-{worker_id} finished tasks.")
 

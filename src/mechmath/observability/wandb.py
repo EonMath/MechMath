@@ -74,11 +74,26 @@ pre {{ white-space: pre-wrap; }}
 class TreeLogger:
     """Log proof-tree progress and final proofs to W&B."""
 
-    def __init__(self, project: str = "", name: str = "", output_dir: str = ""):
-        """Create a W&B run and initialize proof-tree tables."""
+    def __init__(
+        self,
+        project: str = "",
+        name: str = "",
+        output_dir: str = "",
+        group: str | None = None,
+        reinit: bool = True,
+    ):
+        """Create a W&B run and initialize proof-tree tables.
+
+        ``group`` lets multiple per-problem runs share a parent group in the
+        W&B UI (e.g. ``group=task_name``, ``name=problem_name``). ``reinit``
+        forces ``wandb.init`` to create a fresh run when an outer run is
+        already active.
+        """
         self.project = project
         self.name = name
-        self.run = wandb.init(project=project, name=name)
+        self.run = wandb.init(
+            project=project, name=name, group=group, reinit=reinit
+        )
         self.start_time = time.time()
         self.proof_table = {}
         self.output_dir = output_dir
@@ -154,7 +169,12 @@ class TreeLogger:
 
         tree_html = render_tree(nodes)
         html_doc = make_html(tree_html, f"Tree view of {root_pf._uid()}")
-        out_path = os.path.join(self.output_dir, f"{root_pf._uid()}_tree.html")
+        # Prefer the per-problem subdir under output_dir (root_pf._uid() is the
+        # problem name for top-level frames). Fall back to output_dir directly
+        # if that subdir doesn't exist (e.g. non-root pf or unusual layouts).
+        prob_subdir = os.path.join(self.output_dir, root_pf._uid())
+        target_dir = prob_subdir if os.path.isdir(prob_subdir) else self.output_dir
+        out_path = os.path.join(target_dir, f"{root_pf._uid()}_tree.html")
         with open(out_path, "w", encoding="utf-8") as fh:
             fh.write(html_doc)
         # try to also log HTML to wandb as a convenience (best-effort)

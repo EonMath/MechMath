@@ -33,19 +33,31 @@ def gen_one_sorry_of_block(
     error_line_num: int,
     error_column_num: int,
 ) -> str:
-    """Replace a parsed block that contains an error with `sorry`."""
+    """Replace a parsed block that contains an error with `sorry`.
+
+    ``error_line_num`` is a 0-indexed offset into ``original_cleaned.split("\\n")``.
+    ``block_to_replace["start"]`` and ``["end"]`` are 1-indexed.
+    """
     blockinfo = block_to_replace["info"]
     raw_block = "\n".join(block_to_replace["lines"])
-    prefix = original_cleaned.split("\n")[error_line_num][
-        : error_column_num - 1
-    ].rstrip()
+    # Defensive: Lean's reported pos.line can fall outside our cleaned source
+    # (e.g. unsolved-goals errors after blank-line stripping). Return the code
+    # unchanged so the caller detects "no progress" and aborts gracefully.
+    lines = original_cleaned.split("\n")
+    if not (0 <= error_line_num < len(lines)):
+        return original_cleaned
+    prefix = lines[error_line_num][: error_column_num - 1].rstrip()
 
     pattern = r"\bhave\s*[^:]*:\s*.*?\s*:="
     match = re.search(pattern, prefix)
 
+    # Normalise block range to 0-indexed for comparison with error_line_num.
+    block_start_0 = block_to_replace["start"] - 1
+    statement_len = blockinfo.get("statement_length", 1)
+
     if match:
         if (
-            block_to_replace["start"] == error_line_num
+            block_start_0 == error_line_num
             and blockinfo["statement"] in prefix
         ):
             return original_cleaned.replace(
@@ -57,8 +69,8 @@ def gen_one_sorry_of_block(
             )
 
     if (
-        block_to_replace["start"] <= error_line_num
-        and error_line_num < block_to_replace["start"] + blockinfo["statement_length"]
+        block_start_0 <= error_line_num
+        and error_line_num < block_start_0 + statement_len
     ):
         return original_cleaned.replace(
             raw_block,
@@ -156,6 +168,10 @@ def gen_one_sorry_of_no_block(
     error_column_num: int,
 ) -> str:
     """Insert `sorry` around an error location without a parsed block."""
+    # Defensive: Lean may report an error line outside our cleaned source
+    # (e.g. unsolved-goals errors at EOF after blank-line stripping).
+    if not original_cleaned or not (0 <= error_line_num < len(original_cleaned)):
+        return "\n".join(original_cleaned)
     new_lines = []
     indent_standard = get_indent(original_cleaned[error_line_num])
     removing = False
@@ -218,8 +234,19 @@ def sorrifier(
     """
     cleaned_code = LeanCodeParser(formal_code).cleaned_code.replace(":=\nby", ":= by")
 
+    # Hard iteration cap: an unbounded (n_retries=None) caller must still be
+    # protected against non-converging sorrification (e.g. the error sits on a
+    # line not contained in any have/replace block, and each pass rewrites the
+    # code into a different-but-still-broken form, never hitting the per-step
+    # "no progress" break). Default to a finite budget.
+    max_iters = 200 if n_retries is None else n_retries
+
+    # Cycle detection: if a code state we have already verified reappears, the
+    # rewriting is oscillating (A -> B -> A ...) and will never converge.
+    seen_states: set[str] = set()
+
     i = 0
-    while n_retries is None or i < n_retries:
+    while i < max_iters:
         # Re-parse each iteration so block positions match the latest code
         p = LeanCodeParser(cleaned_code)
         llm_log(f"===== Attempts {i} =====")
@@ -230,6 +257,14 @@ def sorrifier(
         if rm_sorry_code != cleaned_code:
             cleaned_code = rm_sorry_code
             p = LeanCodeParser(cleaned_code)
+
+        if cleaned_code in seen_states:
+            logger.warning(
+                "Sorrifier: code state repeated (oscillating rewrite); aborting."
+            )
+            lean_feedback = lean4_client.one_pass_verify(cleaned_code)
+            return cleaned_code, lean_feedback, False
+        seen_states.add(cleaned_code)
 
         lean_feedback = lean4_client.one_pass_verify(
             cleaned_code,
@@ -252,10 +287,13 @@ def sorrifier(
             allow_overlap=True,
         )
 
-        import_line_num = p.count_import_line_num()
-        for block in blocks:
-            block["start"] -= import_line_num
-            block["end"] -= import_line_num
+        # NB: block["start"]/["end"] are 1-indexed into ``p.cleaned_lines``,
+        # which is the *full* cleaned source (imports included). Lean's
+        # ``pos.line`` is also 1-indexed into the same cleaned source – they
+        # already share a coordinate system, so no offset is needed. The old
+        # code shifted blocks by ``import_line_num`` and then tried to undo
+        # that on ``line_num`` by adding it back, which double-shifted and
+        # broke every comparison.
 
         error_messages = filter_error_messages(lean_feedback)
         if len(error_messages) == 0:
@@ -293,6 +331,27 @@ def sorrifier(
         if line_num is None:
             logger.warning("No line number found")
             return cleaned_code, lean_feedback, False
+        # Lean parser errors (e.g. ``unexpected token '!'; expected ':='``)
+        # can never be repaired by inserting ``sorry`` — the AST never formed,
+        # so there is no block to replace. Attempting it leads to a no-op
+        # iteration that the outer cycle stripping then rolls back, producing
+        # an infinite loop. Detect and abort early. NB: we used to also bail on
+        # any "expected ..." prefix, but Lean uses that phrasing for
+        # elaboration errors too (e.g. "expected type must not contain free
+        # variables"), so restrict to the unambiguous parser signal.
+        err_data = error_message.get("data") or ""
+        err_lower = err_data.lower()
+        if (
+            "unexpected token" in err_lower
+            or "unexpected end of input" in err_lower
+        ):
+            logger.warning(
+                f"Sorrifier: parse error '{err_data[:80]}' cannot be sorrified; aborting."  # noqa: E501
+            )
+            return cleaned_code, lean_feedback, False
+        # ``line_num`` is 1-indexed (Lean convention) into ``p.cleaned_lines``.
+        # ``line_idx`` is the matching 0-indexed list index.
+        line_idx = line_num - 1
         blocks_contains_error_line = [
             block
             for block in blocks
@@ -302,24 +361,49 @@ def sorrifier(
             logger.warning(
                 "No `have` or `replace` blocks contain the error line",
             )
-            if line_num == count_statement_lines(p.cleaned_code):
-                indents = [get_indent(line) for line in p.cleaned_lines[line_num + 1 :]]
-                indent = min(indents)
+            # count_statement_lines returns the 0-indexed line of the theorem
+            # header (newlines before ":="), so compare against line_idx.
+            if line_idx == count_statement_lines(p.cleaned_code):
+                tail = p.cleaned_lines[line_idx + 1 :]
+                indents = [get_indent(line) for line in tail if line.strip()]
+                indent = min(indents) if indents else 2
                 new_code = "\n".join(p.cleaned_lines) + "\n" + indent * " " + "sorry"
             else:
-                line_num = line_num + import_line_num - 1
-                if error_message.get("data") == "No goals to be solved" and (
-                    column_num == get_indent(p.cleaned_lines[line_num])
-                ):
-                    while line_num < len(p.cleaned_lines) and column_num <= get_indent(
-                        p.cleaned_lines[line_num]
+                if line_idx < 0 or line_idx >= len(p.cleaned_lines):
+                    logger.warning(
+                        f"Sorrifier: error line {line_num} out of bounds "
+                        f"({len(p.cleaned_lines)} cleaned lines); aborting."
+                    )
+                    return cleaned_code, lean_feedback, False
+                # Detect Lean's "no goals (to be solved)" family of errors
+                # (a tactic ran after the goal was already closed). For these
+                # we just drop the offending line(s); no sorry needed.
+                err_data_lower = (error_message.get("data") or "").lower()
+                is_no_goals = "no goals" in err_data_lower
+                if is_no_goals:
+                    target_indent = get_indent(p.cleaned_lines[line_idx])
+                    progressed = False
+                    while line_idx < len(p.cleaned_lines) and (
+                        get_indent(p.cleaned_lines[line_idx]) >= target_indent
+                        or not p.cleaned_lines[line_idx].strip()
                     ):
-                        p.cleaned_lines.pop(line_num)
+                        p.cleaned_lines.pop(line_idx)
+                        progressed = True
+                        if (
+                            line_idx < len(p.cleaned_lines)
+                            and get_indent(p.cleaned_lines[line_idx]) < target_indent
+                        ):
+                            break
                     new_code = "\n".join(p.cleaned_lines)
+                    if not progressed:
+                        logger.warning(
+                            "Sorrifier: 'no goals' detected but nothing to remove; aborting."  # noqa: E501
+                        )
+                        return cleaned_code, lean_feedback, False
                 else:
                     new_code = gen_one_sorry_of_no_block(
                         p.cleaned_lines,
-                        line_num,
+                        line_idx,
                         column_num,
                     )
 
@@ -341,10 +425,12 @@ def sorrifier(
                     get_indent(block["lines"][0]) * " " + "sorry",
                 )
             else:
+                # gen_one_sorry_of_block indexes original_cleaned.split("\n")
+                # with error_line_num, so it must be 0-indexed.
                 new_code = gen_one_sorry_of_block(
                     cleaned_code,
                     block,
-                    line_num,
+                    line_idx,
                     column_num,
                 )
 

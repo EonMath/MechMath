@@ -32,6 +32,7 @@ class ReasonerLLMWorker(LLMWorker):
         max_retry: int = 3,
         max_request: int = 10,
         weave_log: bool = False,
+        api_key_env: str | None = None,
     ) -> None:
         """Create an informal-reasoning LLM worker."""
         super().__init__(
@@ -45,6 +46,8 @@ class ReasonerLLMWorker(LLMWorker):
             max_retry=max_retry,
             max_request=max_request,
             weave_log=weave_log,
+            api_key_env=api_key_env,
+            worker_role="reasoner",
         )
 
     async def informal_proof_async(
@@ -61,7 +64,9 @@ class ReasonerLLMWorker(LLMWorker):
             message = REFINEMENT_PROMPT.format(
                 problem=pf.fs.code, solution=informal_solution, feedback=verification
             )
-        raw_response = await self.get_response_async(message, weave_info=weave_info)
+        raw_response = await self.get_response_async(
+            message, weave_info=weave_info, category="informal_proof"
+        )
         if raw_response is not None:
             response = extract_content_by_tag(raw_response, "informal_solution")
             return response
@@ -75,7 +80,9 @@ class ReasonerLLMWorker(LLMWorker):
         message = VERIFY_PROMPT.format(
             problem=pf.fs.code, student_solution=informal_solution
         )
-        raw_response = await self.get_response_async(message, weave_info=weave_info)
+        raw_response = await self.get_response_async(
+            message, weave_info=weave_info, category="verify_informal"
+        )
         return raw_response if raw_response is not None else None
 
     async def assess_formal_proof_async(
@@ -88,7 +95,9 @@ class ReasonerLLMWorker(LLMWorker):
         assess_msg = COMMENT_PROMPT.format(
             lean_code=pf.proof.code, solution=informal_solution
         )
-        raw_response = await self.get_response_async(assess_msg, weave_info=weave_info)
+        raw_response = await self.get_response_async(
+            assess_msg, weave_info=weave_info, category="assess_formal_proof"
+        )
         return raw_response if raw_response is not None else None
 
     async def extract_subgoals_lemmas_async(
@@ -117,7 +126,7 @@ class ReasonerLLMWorker(LLMWorker):
                 assessment=assessment,
             )
         lemmas_choices = await self.get_response_async(
-            extract_subgoals_msg, weave_info=weave_info
+            extract_subgoals_msg, weave_info=weave_info, category="extract_subgoals"
         )
         lemmas_resp = (lemmas_choices if lemmas_choices else None) or ""
 
@@ -142,7 +151,7 @@ class ReasonerLLMWorker(LLMWorker):
             subgoal_lemma=subgoal_lemma, tactic_state=tactic_state, statement=statement
         )
         assess_choices = await self.get_response_async(
-            assess_subgoals_msg, weave_info=weave_info
+            assess_subgoals_msg, weave_info=weave_info, category="assess_subgoals"
         )
         assess_resp = (assess_choices if assess_choices else None) or ""
 

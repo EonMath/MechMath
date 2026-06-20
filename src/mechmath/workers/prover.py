@@ -155,7 +155,35 @@ class ProverWorker:
 
         if not self.weave_log:
             llm_log(f"{weave_info} raw output:\n{response.choices[0].message.content}")
-        return response.choices[0].message.content
+        content = response.choices[0].message.content
+        try:
+            from mechmath.observability import RunRecorder
+
+            rec = RunRecorder.instance()
+            if rec is not None:
+                usage_dict: dict = {}
+                usage_obj = getattr(response, "usage", None)
+                if usage_obj is not None:
+                    try:
+                        usage_dict = usage_obj.model_dump()  # type: ignore[attr-defined]
+                    except Exception:
+                        usage_dict = {
+                            "prompt_tokens": getattr(usage_obj, "prompt_tokens", 0),
+                            "completion_tokens": getattr(usage_obj, "completion_tokens", 0),
+                            "total_tokens": getattr(usage_obj, "total_tokens", 0),
+                        }
+                rec.record_llm(
+                    worker="prover",
+                    category="fast_prove_native",
+                    model=model_name,
+                    request_messages=messages,
+                    response_text=content,
+                    usage=usage_dict,
+                    weave_info=weave_info,
+                )
+        except Exception as rec_e:
+            logger.debug(f"RunRecorder.record_llm skipped: {rec_e}")
+        return content
 
     @overload
     async def generate_proof_async(

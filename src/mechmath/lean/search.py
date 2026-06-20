@@ -12,6 +12,14 @@ import requests
 def leandex(query: str, num_results: int = 5) -> list[dict[str, Any]]:
     """Search for theorems and definitions using leandex.
 
+    The endpoint at https://leandex.projectnumina.ai/api/v1/search streams
+    server-sent events with three stages (``generate_query`` → ``search`` →
+    ``analyze``). The ``search`` and ``analyze`` events carry a
+    ``data.search_results`` list whose entries currently expose ``name``,
+    ``source_text``, ``informalization``, ``module``, ``source_link``, etc.
+    We keep the last SSE line whose ``search_results`` is non-null (typically
+    the ``analyze`` stage) and map fields accordingly.
+
     Args:
         query (str): Search query
         num_results (int, optional): Max results. Defaults to 5.
@@ -36,7 +44,7 @@ def leandex(query: str, num_results: int = 5) -> list[dict[str, Any]]:
     }
 
     try:
-        data = ""
+        latest_results: list[dict] | None = None
         with requests.get(
             url,
             headers=headers,
@@ -46,27 +54,47 @@ def leandex(query: str, num_results: int = 5) -> list[dict[str, Any]]:
         ) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines(decode_unicode=True):
-                if not line:
+                if not line or not line.startswith("data:"):
                     continue
+                try:
+                    payload = json.loads(line.removeprefix("data:").strip())
+                except json.JSONDecodeError:
+                    continue
+                if payload.get("error"):
+                    continue
+                inner = payload.get("data") or {}
+                sr = inner.get("search_results")
+                if sr:
+                    latest_results = sr
 
-                if line.startswith("data:"):
-                    data = line.removeprefix("data:").strip()
+        if not latest_results:
+            return []
 
-            data = json.loads(data)
-            results = data["data"]["search_results"]
-
-            leandex_result = []
-            for idx, result in enumerate(results):
-                if idx >= num_results:
-                    break
-                leandex_result.append(
-                    {
-                        "name": result["primary_declaration"]["lean_name"],
-                        "fs": result["display_statement_text"],
-                        "ns": result["informal_description"],
-                    }
-                )
-            return leandex_result
+        leandex_result = []
+        for idx, result in enumerate(latest_results):
+            if idx >= num_results:
+                break
+            name = (
+                result.get("name")
+                # backwards-compat in case the API restores the older shape
+                or (result.get("primary_declaration") or {}).get("lean_name")
+                or ""
+            )
+            fs = (
+                result.get("source_text")
+                or result.get("display_statement_text")
+                or ""
+            )
+            ns = (
+                result.get("informalization")
+                or result.get("informal_description")
+                or result.get("docstring")
+                or ""
+            )
+            if not name:
+                continue
+            leandex_result.append({"name": name, "fs": fs, "ns": ns})
+        return leandex_result
     except Exception:
         return []
 

@@ -39,6 +39,8 @@ class LLMWorker:
         max_retry: int = 3,
         max_request: int = 10,
         weave_log: bool = False,
+        api_key_env: str | None = None,
+        worker_role: str = "llm",
     ) -> None:
         """Initialize the client wrapper.
 
@@ -63,11 +65,13 @@ class LLMWorker:
         self.max_retry = max_retry
         self.weave_log = weave_log
         self.max_request = max_request
+        self.worker_role = worker_role
 
         if api_key is None:
-            self.api_key = os.getenv("OPENAI_API_KEY", None)
+            env_name = api_key_env or "OPENAI_API_KEY"
+            self.api_key = os.getenv(env_name, None)
             assert self.api_key is not None, (
-                "API key must be provided or set in OPENAI_API_KEY"
+                f"API key must be provided or set in env var {env_name}"
             )
 
         # Choose sync or async client based on async_mode flag
@@ -91,7 +95,10 @@ class LLMWorker:
             self._sem = asyncio.Semaphore(self.max_request)
 
     async def get_response_async(
-        self, messages: str | list[dict], weave_info: str = ""
+        self,
+        messages: str | list[dict],
+        weave_info: str = "",
+        category: str = "unknown",
     ) -> str | None:
         """Asynchronous helper to call the chat completion endpoint.
 
@@ -178,7 +185,38 @@ class LLMWorker:
                         llm_log(
                             f"{weave_info} raw output:\n{response.choices[0].message.content}"  # noqa: E501
                         )
-                    return response.choices[0].message.content
+                    content = response.choices[0].message.content
+                    try:
+                        from mechmath.observability import RunRecorder
+
+                        rec = RunRecorder.instance()
+                        if rec is not None:
+                            usage_dict: dict = {}
+                            usage_obj = getattr(response, "usage", None)
+                            if usage_obj is not None:
+                                try:
+                                    usage_dict = usage_obj.model_dump()  # type: ignore[attr-defined]
+                                except Exception:
+                                    try:
+                                        usage_dict = dict(usage_obj)  # type: ignore[arg-type]
+                                    except Exception:
+                                        usage_dict = {
+                                            "prompt_tokens": getattr(usage_obj, "prompt_tokens", 0),
+                                            "completion_tokens": getattr(usage_obj, "completion_tokens", 0),
+                                            "total_tokens": getattr(usage_obj, "total_tokens", 0),
+                                        }
+                            rec.record_llm(
+                                worker=self.worker_role,
+                                category=category,
+                                model=self.model_name,
+                                request_messages=messages,
+                                response_text=content,
+                                usage=usage_dict,
+                                weave_info=weave_info,
+                            )
+                    except Exception as rec_e:  # never let recording break the call
+                        logger.debug(f"RunRecorder.record_llm skipped: {rec_e}")
+                    return content
                 logger.warning(
                     f"LLM request returned none; left {self.max_retry - i - 1} retries."
                 )
