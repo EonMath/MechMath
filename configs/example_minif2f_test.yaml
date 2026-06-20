@@ -1,0 +1,41 @@
+# miniF2F test (244 problems) via OpenRouter (configs/llm/gemini.yaml).
+# Uses the repo's bundled data/minif2f_test.jsonl (default_header applied by the
+# pipeline). For the official Google endpoint instead, swap the overrides to
+# `gemini_official` (kept in configs/llm/ only as a reference).
+defaults:
+  - config
+  - override llm@reasonerllm: gemini
+  - override llm@proverllm: gemini
+  - override llm@prover: goedel    # only constructed if fast_prove.use_prover=true (kept false here)
+  - _self_
+
+project:
+  name: "minif2f_test"
+
+paths:
+  data:
+    root: "data/"
+    problems: "minif2f_test.jsonl"
+    size: 10                # run only the first N problems (-1 = all 244)
+    offset: 0               # skip the first N rows (jsonl only)
+    default_header: true
+
+experiment:
+  max_concurrency: 10        # max parallel sub-frames within one problem
+  max_retry: 4
+  skip_existing: true       # skip problems whose result jsonl already exists
+  batch_size: 1             # number of problems to run concurrently (1 = strict serial)
+  fast_prove:
+    use_prover: false       # ProverWorker (vLLM-style) not running, wu_prover.yaml unused
+    prover_n: 0
+    llm_n: 0                # skip fast-prove step entirely; go straight to informal->formal
+    error_fix: -1
+  informal_prove:
+    allow_failed: true
+    assess_n: 16
+  formal_prove_fix:
+    use_llm_prover: true    # consult `proverllm` config
+    search_n: 5             # enable LeanDex/Loogle search during error fix
+    error_fix: 5
+  cache_prover_results: true
+  cache_llm_results: true

@@ -13,7 +13,7 @@ DEFAULT_LEAN_HEADER = """import Mathlib
 set_option pp.numericTypes true
 set_option pp.funBinderTypes true
 set_option maxHeartbeats 0
-open Classical Set Real
+open Classical Set Real Nat BigOperators Topology Rat
 """
 
 
@@ -78,16 +78,25 @@ def load_data(
     file_dir: str | None = None,
     size: int = -1,
     default_header: bool = True,
+    offset: int = 0,
 ) -> list[ProofFrame]:
-    """Load proof frames from a JSONL file, a Lean file, or a directory."""
+    """Load proof frames from a JSONL file, a Lean file, or a directory.
+
+    ``offset`` skips the first N rows (jsonl only); ``size`` caps how many are
+    loaded after the offset (size<=0 means no cap).
+    """
     proof_frames: list[ProofFrame] = []
 
     if file_path is not None:
         if file_path.endswith(".jsonl"):
             raw_examples = load_from_jsonl(file_path)
+            kept = 0
             for idx, record in enumerate(raw_examples):
-                if size > 0 and idx >= size:
+                if idx < offset:
+                    continue
+                if size > 0 and kept >= size:
                     break
+                kept += 1
 
                 pf = ProofFrame(
                     ns=record.get("informal_prefix", ""),

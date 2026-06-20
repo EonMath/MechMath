@@ -33,6 +33,7 @@ class ProverLLMWorker(LLMWorker):
         max_retry: int = 3,
         max_request: int = 10,
         weave_log: bool = False,
+        api_key_env: str | None = None,
     ) -> None:
         """Create a formal-proving LLM worker."""
         super().__init__(
@@ -46,6 +47,8 @@ class ProverLLMWorker(LLMWorker):
             max_retry=max_retry,
             max_request=max_request,
             weave_log=weave_log,
+            api_key_env=api_key_env,
+            worker_role="prover_llm",
         )
 
     # ------------------ Fast prove step ------------------ #
@@ -69,7 +72,7 @@ class ProverLLMWorker(LLMWorker):
             formal_statement=pf.fs.code, search_results=search_results
         )
         proof_choices = await self.get_response_async(
-            messages=proof_attempt_msg, weave_info=weave_info
+            messages=proof_attempt_msg, weave_info=weave_info, category="fast_prove"
         )
         proof_resp = (proof_choices if proof_choices else None) or ""
 
@@ -106,7 +109,9 @@ class ProverLLMWorker(LLMWorker):
         )
 
         proof_choices = await self.get_response_async(
-            messages=error_fix_content, weave_info=f"{pf._uid()} error fix"
+            messages=error_fix_content,
+            weave_info=f"{pf._uid()} error fix",
+            category="fast_prove_fix",
         )
         raw_proof = (proof_choices if proof_choices else None) or ""
         if raw_proof is None:
@@ -146,6 +151,7 @@ class ProverLLMWorker(LLMWorker):
             # messages=message_context.get_messages(),
             messages=proof_attempt_msg,
             weave_info=weave_info,
+            category="formal_prove",
         )
         proof_resp = (proof_choices if proof_choices else None) or ""
 
@@ -211,7 +217,9 @@ class ProverLLMWorker(LLMWorker):
             logger.info("Error fix retry: using existing messages.")
 
         proof_choices = await self.get_response_async(
-            messages=message_context.get_messages(), weave_info=weave_info
+            messages=message_context.get_messages(),
+            weave_info=weave_info,
+            category="formal_prove_fix",
         )
         raw_proof = (proof_choices if proof_choices else None) or ""
 

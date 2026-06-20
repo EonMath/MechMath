@@ -1,0 +1,39 @@
+# AI-MO/ProverBench — number_theory subset (40 problems), via official Gemini/OpenRouter.
+# Targets Lean v4.26.0 (switch the kimina server accordingly).
+defaults:
+  - config
+  - override llm@reasonerllm: gemini
+  - override llm@proverllm: gemini
+  - override llm@prover: goedel    # not constructed (use_prover=false)
+  - _self_
+
+project:
+  name: "proverbench_nt"
+
+paths:
+  data:
+    root: "data/"
+    problems: "proverbench_number_theory.jsonl"
+    size: -1                # all 40
+    offset: 0
+    default_header: false   # each row carries its own header (import + custom defs/variables)
+
+experiment:
+  max_concurrency: 10
+  max_retry: 4
+  skip_existing: true
+  batch_size: 5
+  fast_prove:
+    use_prover: false
+    prover_n: 0
+    llm_n: 0
+    error_fix: -1
+  informal_prove:
+    allow_failed: true
+    assess_n: 16
+  formal_prove_fix:
+    use_llm_prover: true
+    search_n: 5
+    error_fix: 5
+  cache_prover_results: true
+  cache_llm_results: true

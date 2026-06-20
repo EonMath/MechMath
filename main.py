@@ -21,7 +21,11 @@ setup_default_logging()
 from mechmath.config import AppConfig  # noqa: E402
 from mechmath.io import load_data  # noqa: E402
 from mechmath.models import ProofFrame  # noqa: E402
-from mechmath.observability import setup_logger_from_cfg  # noqa: E402
+from mechmath.observability import (  # noqa: E402
+    RunRecorder,
+    current_problem_var,
+    setup_logger_from_cfg,
+)
 from mechmath.proof_manager import ProofManager  # noqa: E402
 from mechmath.workers import (  # noqa: E402
     LeanWorker,
@@ -60,23 +64,32 @@ def main(cfg: DictConfig):
     os.makedirs(cache_dir, exist_ok=True)
 
     wandb_cfg = validated_cfg.logging.wandb
+    enable_wandb_charts = bool(wandb_cfg.use_wandb and wandb_cfg.use_charts)
+    wandb_logger = None
     if wandb_cfg.use_wandb:
-        if wandb_cfg.use_charts:
+        if enable_wandb_charts:
+            # wandb's Python SDK has process-global "current run" state — multiple
+            # concurrent wandb.init() calls collapse everything onto whichever run
+            # was initialized last. So use ONE batch-wide run; per-problem metrics
+            # are already namespaced by root_pf._uid() inside TreeLogger.
             from mechmath.observability import TreeLogger
 
-            wandb_logger = TreeLogger(
-                project=project_name, name=task_name, output_dir=cache_dir
-            )
-        else:
-            wandb_logger = None
+            try:
+                wandb_logger = TreeLogger(
+                    project=project_name,
+                    name=task_name,
+                    group=task_name,
+                    output_dir=cache_dir,
+                )
+            except Exception as e:
+                logger.exception(f"Failed to init WandB run: {e}", exc_info=e)
+                wandb_logger = None
         if wandb_cfg.use_weave:
             import weave
 
             weave.init(project_name=project_name)
             logger.info("Weave logging is enabled.")
         logger.info("WandB logging is enabled.")
-    else:
-        wandb_logger = None
 
     # configure logging from composed config (cfg.logging)
     try:
@@ -93,6 +106,7 @@ def main(cfg: DictConfig):
     reasoner_llm = ReasonerLLMWorker(
         base_url=getattr(reasoner_llm_cfg, "base_url", None),
         api_key=getattr(reasoner_llm_cfg, "api_key", None),
+        api_key_env=getattr(reasoner_llm_cfg, "api_key_env", None),
         model_name=getattr(reasoner_llm_cfg, "model_name", ""),
         async_mode=getattr(reasoner_llm_cfg, "async_mode", True),
         seed=seed,
@@ -113,6 +127,7 @@ def main(cfg: DictConfig):
     prover_llm = ProverLLMWorker(
         base_url=getattr(prover_llm_cfg, "base_url", None),
         api_key=getattr(prover_llm_cfg, "api_key", None),
+        api_key_env=getattr(prover_llm_cfg, "api_key_env", None),
         model_name=getattr(prover_llm_cfg, "model_name", ""),
         async_mode=getattr(prover_llm_cfg, "async_mode", True),
         seed=seed,
@@ -167,6 +182,7 @@ def main(cfg: DictConfig):
             file_dir=problem_dir,
             size=data_config.get("size", -1),
             default_header=data_config.get("default_header", False),
+            offset=data_config.get("offset", 0),
         )
     else:
         if isinstance(problem_file, str):
@@ -184,15 +200,46 @@ def main(cfg: DictConfig):
                     file_path=p_file,
                     size=data_config.get("size", -1),
                     default_header=data_config.get("default_header", False),
+                    offset=data_config.get("offset", 0),
                 )
             )
 
     logger.info("------Main Workflow------")
 
-    # 6. Main workflow
-    async def _run_all(pfs: list[ProofFrame]):
-        tasks = []
-        for pf in pfs:
+    # Install the per-problem recorder rooted at the task cache directory.
+    recorder = RunRecorder.install(cache_dir)
+    logger.info(f"RunRecorder writing to {cache_dir}")
+
+    skip_existing = validated_cfg.experiment.get("skip_existing", True)
+    batch_size = max(1, int(validated_cfg.experiment.get("batch_size", 1)))
+
+    # 6. Main workflow — concurrent across problems, gated by a semaphore.
+    async def _run_one(pf: ProofFrame, i: int, total: int, sem: asyncio.Semaphore):
+        problem_name = pf.name or pf.id or f"frame_{id(pf)}"
+        prob_dir = os.path.join(cache_dir, problem_name)
+        os.makedirs(prob_dir, exist_ok=True)
+
+        if skip_existing:
+            done_markers = [
+                f"{problem_name}_success.jsonl",
+                f"{problem_name}_failed.jsonl",
+                f"{problem_name}_incomplete.jsonl",
+            ]
+            if any(os.path.exists(os.path.join(prob_dir, m)) for m in done_markers):
+                logger.info(
+                    f"===== [{i}/{total}] SKIP {problem_name} (existing result) ====="
+                )
+                return
+
+        async with sem:
+            logger.info(
+                f"===== [{i}/{total}] Running problem: {problem_name} ====="
+            )
+            # Each asyncio.Task has its own ContextVar copy, so this set is
+            # local to this coroutine and does not leak across concurrent
+            # problems.
+            current_problem_var.set(problem_name)
+
             proof_manager = ProofManager(
                 prover_worker=prover_model,
                 lean_worker=lean_model,
@@ -201,26 +248,83 @@ def main(cfg: DictConfig):
                 root_pf=pf,
                 max_concurrent=validated_cfg.experiment.get("max_concurrency", 8),
                 max_retry=validated_cfg.experiment.get("max_retry", 3),
-                cache_dir=cache_dir,
+                cache_dir=prob_dir,
                 fast_prove=validated_cfg.experiment.get("fast_prove", {}),
                 informal_prove=validated_cfg.experiment.get("informal_prove", {}),
-                formal_prove_fix=validated_cfg.experiment.get("formal_prove_fix", {}),
+                formal_prove_fix=validated_cfg.experiment.get(
+                    "formal_prove_fix", {}
+                ),
                 wandb_logger=wandb_logger,
             )
-            tasks.append(asyncio.create_task(proof_manager.run()))
+            try:
+                await proof_manager.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.exception(
+                    f"Problem {problem_name} crashed: {e}", exc_info=e
+                )
+                marker_path = os.path.join(
+                    prob_dir, f"{problem_name}_failed.jsonl"
+                )
+                if not os.path.exists(marker_path):
+                    try:
+                        with open(marker_path, "w", encoding="utf-8") as f:
+                            import json as _json
+
+                            f.write(
+                                _json.dumps(
+                                    {
+                                        "name": problem_name,
+                                        "state": "failed",
+                                        "fail_info": f"crashed: {e}",
+                                    },
+                                    ensure_ascii=False,
+                                )
+                                + "\n"
+                            )
+                    except Exception:
+                        logger.exception(
+                            "Could not write failure marker", exc_info=True
+                        )
+            finally:
+                recorder.flush_problem(problem_name)
+
+    async def _run_all(pfs: list[ProofFrame]):
+        sem = asyncio.Semaphore(batch_size)
+        total = len(pfs)
+        logger.info(
+            f"Starting run: {total} problem(s), up to {batch_size} concurrent."
+        )
+        tasks = [
+            asyncio.create_task(_run_one(pf, i, total, sem))
+            for i, pf in enumerate(pfs, 1)
+        ]
         try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=False)
         except asyncio.CancelledError:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        return results
+        finally:
+            recorder.write_summary()
+            if wandb_logger is not None:
+                try:
+                    wandb_logger.finish()
+                except Exception as e:
+                    logger.exception(
+                        f"Failed to finish WandB run: {e}", exc_info=e
+                    )
 
     try:
         asyncio.run(_run_all(proof_frames))
     except KeyboardInterrupt:
         logger.warning("Interrupted by user. Exiting.")
+        try:
+            recorder.write_summary()
+        except Exception:
+            pass
         return
 
 
